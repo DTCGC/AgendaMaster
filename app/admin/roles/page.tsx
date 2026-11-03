@@ -67,25 +67,12 @@ export default async function RolesPage({
       })
     : null;
 
-  // Grab active roster, each with their most recent real role. Standby duty
-  // is not participation (lib/roles.ts BACKUP_SPEAKER), the same rule the
-  // auto-assignment engine sorts by.
-  const members = await db.user.findMany({
-    where: { role: 'MEMBER' },
-    include: {
-        roleAssignments: {
-            where: { roleName: { not: BACKUP_SPEAKER } },
-            orderBy: { assignedAt: 'desc' },
-            take: 1
-        }
-    }
-  })
-  const lastActive = (m: (typeof members)[number]) => m.roleAssignments[0]?.assignedAt.getTime() ?? 0
-  const byPriority = [...members].sort((a, b) => lastActive(a) - lastActive(b))
+  const members = await db.user.findMany({ where: { role: 'MEMBER' } })
 
-  // The dropdowns rank by the last meeting each member held a MAJOR role,
-  // before the one being edited. Minor roles and standby duty don't count, and
-  // neither does a cancelled meeting, where nobody actually spoke.
+  // The dropdowns and the Participation History both rank by the last meeting
+  // each member held a MAJOR role, before the one being edited. Minor roles and
+  // standby duty don't count, and neither does a cancelled meeting, where
+  // nobody actually spoke.
   const majorRows = currentMeeting
     ? await db.roleAssignment.findMany({
         where: {
@@ -180,21 +167,24 @@ export default async function RolesPage({
                         <CardHeader icon={History}>Participation History</CardHeader>
                         <div className="p-6">
                             <p className="mb-4 border-b border-gray-200 pb-4 text-sm leading-relaxed text-gray-600">
-                                Members who haven&apos;t had a role in a while are prioritized, so the top of the list is the most available.
+                                Members who haven&apos;t had a major role in a while are prioritized, so the top of the list is the most available. Minor roles don&apos;t count.
                             </p>
                             <ul className="max-h-150 space-y-2 overflow-y-auto pr-2">
-                                {byPriority.map((member) => (
+                                {byMajorRecency.map((member) => {
+                                    const last = lastMajor.get(member.id)
+                                    return (
                                     <li key={member.id} className="flex items-center justify-between rounded-xl border border-gray-200 p-3 text-sm transition-colors hover:bg-gray-50">
                                         <span className="font-semibold text-gray-800">{member.firstName} {member.lastName}</span>
-                                        {member.roleAssignments[0] ? (
+                                        {last ? (
                                             <span className="text-xs text-gray-500 tabular-nums">
-                                                {daysSince(member.roleAssignments[0].assignedAt)}d ago
+                                                {daysSince(last)}d ago
                                             </span>
                                         ) : (
                                             <Badge tone="brand">Priority</Badge>
                                         )}
                                     </li>
-                                ))}
+                                    )
+                                })}
                             </ul>
                         </div>
                     </Card>
