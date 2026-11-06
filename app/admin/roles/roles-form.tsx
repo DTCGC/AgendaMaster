@@ -65,19 +65,16 @@ export default function RolesForm({
             userId: assignments[roleName] || ""
         }))
 
-        const results = await Promise.all([
-            saveAllMajorRoles(meetingId, payload),
-            saveGuestSpeakerName(meetingId, guestSpeakerName)
-        ])
-        const failure = results.find((r) => !r.success)
+        // Guest name first: the roles save rewrites the agenda sheet, which prints it.
+        const guestResult = await saveGuestSpeakerName(meetingId, guestSpeakerName)
+        const rolesResult = guestResult.success ? await saveAllMajorRoles(meetingId, payload) : guestResult
 
         setIsSaving(false)
-        if (failure && !failure.success) {
-            setError(failure.error)
+        if (!rolesResult.success) {
+            setError(rolesResult.error)
             return
         }
-        const [rolesResult] = results
-        if (rolesResult.success && rolesResult.warning) setWarning(rolesResult.warning)
+        if (rolesResult.warning) setWarning(rolesResult.warning)
         setSaved(true)
         setTimeout(() => setSaved(false), 3000)
     }

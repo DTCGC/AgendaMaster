@@ -24,7 +24,7 @@
 
 import { auth } from '@/auth'
 import { db } from '@/lib/db'
-import { createAgendaSheet, updateAgendaSheet, sendGmailAsUser, getServiceAccountEmail } from '@/lib/google-api'
+import { createAgendaSheet, updateAgendaSheet, sendGmailAsUser, isGooglePermissionError, serviceAccountDeniedMessage } from '@/lib/google-api'
 import { getClubAccessToken, ClubGoogleUnavailableError, CLUB_GOOGLE_EMAIL } from '@/lib/club-google'
 import { resolveGoogleAuthPath } from '@/lib/google-auth-path'
 import { getGoogleCredential } from '@/lib/google-user-token'
@@ -261,27 +261,10 @@ export async function executeAgendaPipeline(
       return fail(missingScopesMessage(null));
     }
 
-    // KNOWN LIMITATION, surfaced on purpose: sheets created before the
-    // service-account grant existed were never shared with the service
-    // account, so Google rejects a service-account update with a 403/404.
-    // That is fixed by a one-time manual share of that sheet — say so,
-    // instead of leaking a bare "The caller does not have permission".
     if (serviceAccountUpdate && isGooglePermissionError(error)) {
-      const saEmail = getServiceAccountEmail();
-      return fail(`Google denied the app's service account access to this meeting's sheet. Sheets created before admin editing shipped were never shared with it automatically — open the sheet in Google Sheets, hit Share, and add ${saEmail ?? 'the service account email'} as an Editor, then try again. (An executive may need to do this.)`);
+      return fail(serviceAccountDeniedMessage());
     }
 
     return fail(error instanceof Error ? error.message : 'An unexpected error occurred during the execution pipeline.');
   }
-}
-
-/**
- * True when a googleapis error means "you can't see/touch this file".
- * Drive/Sheets answer 403 for a known-but-forbidden file and 404 for a file
- * the caller can't even see — for an unshared sheet, either can appear.
- */
-function isGooglePermissionError(error: unknown): boolean {
-  const e = error as { code?: number | string; status?: number; response?: { status?: number } };
-  const status = Number(e?.code ?? e?.status ?? e?.response?.status);
-  return status === 403 || status === 404;
 }

@@ -135,7 +135,10 @@ export default async function RolesPage({
                             <IconDisc icon={CalendarIcon} tone="maroon" />
                         </Card>
 
+                        {/* Keyed so switching meetings remounts the form: it holds the
+                            roles in state, which a ?meetingId= change alone keeps. */}
                         <RolesForm
+                            key={currentMeeting.id}
                             meetingId={currentMeeting.id}
                             initialAssignments={currentMeeting.roleAssignments
                                 // Panel-owned roles only — minor roles belong to the Agenda

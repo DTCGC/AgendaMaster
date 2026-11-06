@@ -16,7 +16,7 @@ import { test, describe, before, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { db, resetDb, createMeeting, createMembers, assignRole } from './helpers/db'
-import { persistMajorRoles, persistRoles, wizardRoles, filterToPanelRoles, UnknownMemberError } from '@/lib/roles-logic'
+import { persistMajorRoles, persistRoles, wizardRoles, filterToPanelRoles, UnknownMemberError, MajorRoleClashError } from '@/lib/roles-logic'
 import { MAJOR_ROLES, MINOR_ROLES, BACKUP_SPEAKER } from '@/lib/agenda-logic'
 
 const LONG_AGO = new Date('2026-01-10T00:00:00.000Z')
@@ -206,5 +206,96 @@ describe('the wizard write path', () => {
       UnknownMemberError
     )
     assert.equal((await rowFor('Timer'))?.userId, members.Ada.id, 'a rejected save must change nothing')
+  })
+
+  describe('without Allow Multiple Roles', () => {
+    // Everyone single-roled except the member under test: Ada and Brian's
+    // deliberate doubles from the fixture are cleared.
+    const payloadGivingEveTimer = () => wizardPayload({ Timer: members.Eve.id, Grammarian: '' })
+
+    test('refuses a minor role for a major role holder, changing nothing', async () => {
+      // An admin made Eve a Speaker after this wizard loaded.
+      await assignRole(meetingId, 'Speaker 2', members.Eve.id)
+
+      await assert.rejects(
+        persistRoles(meetingId, payloadGivingEveTimer(), wizardRoles(false), 'refuse'),
+        MajorRoleClashError
+      )
+      assert.equal((await rowFor('Timer'))?.userId, members.Ada.id, 'a refused save must change nothing')
+      assert.equal((await rowFor('Grammarian'))?.userId, members.Brian.id, 'a refused save must change nothing')
+    })
+
+    test('refuses a double created within the same save', async () => {
+      await assert.rejects(
+        persistRoles(
+          meetingId,
+          [...payloadGivingEveTimer(), { roleName: 'Speaker 2', userId: members.Eve.id }],
+          wizardRoles(true),
+          'refuse'
+        ),
+        MajorRoleClashError
+      )
+    })
+
+    test('accepts a minor role for the Backup Speaker, who holds no major role', async () => {
+      await assignRole(meetingId, BACKUP_SPEAKER, members.Eve.id)
+
+      await persistRoles(meetingId, payloadGivingEveTimer(), wizardRoles(false), 'refuse')
+      assert.equal((await rowFor('Timer'))?.userId, members.Eve.id)
+    })
+  })
+
+  test('with Allow Multiple Roles, a major role holder can take a minor role', async () => {
+    await assignRole(meetingId, 'Speaker 2', members.Eve.id)
+
+    await persistRoles(meetingId, wizardPayload({ Timer: members.Eve.id }), wizardRoles(false), 'keep')
+    assert.equal((await rowFor('Timer'))?.userId, members.Eve.id)
+  })
+})
+
+describe('the panel giving a member a major role', () => {
+  test('frees the minor role they held, and reports it', async () => {
+    const vacated = await persistMajorRoles(meetingId, fullPanelPayload({ 'Speaker 2': members.Cleo.id }))
+
+    assert.deepEqual(vacated, [{ roleName: 'Evaluator 1', holder: 'Cleo Test' }])
+    assert.equal(await rowFor('Evaluator 1'), null)
+    assert.equal((await rowFor('Speaker 2'))?.userId, members.Cleo.id)
+  })
+
+  test('leaves other members\' minor roles and timestamps alone', async () => {
+    await persistMajorRoles(meetingId, fullPanelPayload({ 'Speaker 2': members.Cleo.id }))
+
+    for (const [roleName, holder] of [['Timer', members.Ada.id], ['Grammarian', members.Brian.id]] as const) {
+      const row = await rowFor(roleName)
+      assert.equal(row?.userId, holder)
+      assert.equal(row?.assignedAt.getTime(), LONG_AGO.getTime())
+    }
+  })
+
+  test('keeps a deliberate double on an unrelated save', async () => {
+    // Ada and Brian already hold a major and a minor role, made with Allow
+    // Multiple Roles. Saving the panel must not undo that behind anyone's back.
+    const vacated = await persistMajorRoles(meetingId, fullPanelPayload({ 'Speaker 2': members.Eve.id }))
+
+    assert.deepEqual(vacated, [])
+    assert.equal((await rowFor('Timer'))?.userId, members.Ada.id)
+    assert.equal((await rowFor('Grammarian'))?.userId, members.Brian.id)
+  })
+
+  test('keeps a deliberate double when moving between major roles', async () => {
+    const vacated = await persistMajorRoles(
+      meetingId,
+      fullPanelPayload({ 'Speaker 1': '', 'Speaker 2': members.Brian.id })
+    )
+
+    assert.deepEqual(vacated, [])
+    assert.equal((await rowFor('Grammarian'))?.userId, members.Brian.id)
+  })
+
+  test('does not count the Backup Speaker as a major role', async () => {
+    const vacated = await persistMajorRoles(meetingId, fullPanelPayload({ [BACKUP_SPEAKER]: members.Cleo.id }))
+
+    assert.deepEqual(vacated, [])
+    assert.equal((await rowFor('Evaluator 1'))?.userId, members.Cleo.id)
   })
 })

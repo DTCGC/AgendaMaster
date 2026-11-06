@@ -386,7 +386,7 @@ function WizardContent({ meetingId }: { meetingId: string }) {
         const saved = await saveFinalAgenda(
             meetingId,
             { ...roleSlots, [BACKUP_SPEAKER]: backupSpeaker },
-            { includeMajorRoles: allowMajorRoleEdit }
+            { includeMajorRoles: allowMajorRoleEdit, allowMultipleRoles: allowDoubleRoles }
         );
         if (!saved.success) {
           alert(`Your changes were NOT saved:\n\n${saved.error}`);
@@ -442,7 +442,7 @@ function WizardContent({ meetingId }: { meetingId: string }) {
       const saved = await saveFinalAgenda(
         meetingId,
         { ...roleSlots, [BACKUP_SPEAKER]: backupSpeaker },
-        { includeMajorRoles: allowMajorRoleEdit }
+        { includeMajorRoles: allowMajorRoleEdit, allowMultipleRoles: allowDoubleRoles }
       )
       if (!saved.success) {
         setExecutionResult(saved)

@@ -195,6 +195,28 @@ export function getServiceAccountEmail(): string | null {
 }
 
 /**
+ * True when a googleapis error means "you can't see/touch this file".
+ * Drive/Sheets answer 403 for a known-but-forbidden file and 404 for a file
+ * the caller can't even see; for an unshared sheet, either can appear.
+ */
+export function isGooglePermissionError(error: unknown): boolean {
+  const e = error as { code?: number | string; status?: number; response?: { status?: number } };
+  const status = Number(e?.code ?? e?.status ?? e?.response?.status);
+  return status === 403 || status === 404;
+}
+
+/**
+ * KNOWN LIMITATION, surfaced on purpose: sheets created before the
+ * service-account grant existed were never shared with the service account, so
+ * Google rejects a service-account update with a 403/404. That is fixed by a
+ * one-time manual share of that sheet, so say so instead of leaking a bare
+ * "The caller does not have permission".
+ */
+export function serviceAccountDeniedMessage(): string {
+  return `Google denied the app's service account access to this meeting's sheet. Sheets created before admin editing shipped were never shared with it automatically — open the sheet in Google Sheets, hit Share, and add ${getServiceAccountEmail() ?? 'the service account email'} as an Editor, then try again. (An executive may need to do this.)`;
+}
+
+/**
  * App-level Google credential for admin sheet edits.
  *
  * Admins sign in with credentials, never Google OAuth, so they have no

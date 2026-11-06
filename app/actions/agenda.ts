@@ -11,7 +11,7 @@ import { db } from '@/lib/db'
 import { requireMember } from '@/lib/auth-guard'
 import { auth } from '@/auth'
 import { meetingEditDenial } from '@/lib/meeting-access'
-import { persistRoles, wizardRoles, UnknownMemberError } from '@/lib/roles-logic'
+import { persistRoles, wizardRoles, UnknownMemberError, MajorRoleClashError } from '@/lib/roles-logic'
 import { revalidateMeetingViews } from '@/lib/revalidate'
 import { fail, type ActionResult } from '@/lib/action-result'
 
@@ -87,14 +87,20 @@ export async function formatDraft(text: string) {
  * Holders who did not change keep their `assignedAt`, so re-saving a roster
  * never makes its members look freshly served in the participation tracker.
  *
+ * A major role holder can't also take a minor role unless the caller ticked
+ * Allow Multiple Roles. The wizard's dropdowns already leave them out, but it
+ * works from a snapshot: an admin may have handed that member a major role in
+ * Role Management after it loaded.
+ *
  * @param meetingId   - Target meeting ID.
  * @param assignments - Map of roleName → user object (null = unassigned).
- * @param options     - `includeMajorRoles` opts major roles into the write.
+ * @param options     - `includeMajorRoles` opts major roles into the write;
+ *                      `allowMultipleRoles` permits a major + minor double.
  */
 export async function saveFinalAgenda(
     meetingId: string,
     assignments: Record<string, { id: string } | null>,
-    options?: { includeMajorRoles?: boolean }
+    options?: { includeMajorRoles?: boolean; allowMultipleRoles?: boolean }
 ): Promise<ActionResult> {
     const session = await auth();
     const denial = await meetingEditDenial(session?.user, meetingId);
@@ -104,10 +110,11 @@ export async function saveFinalAgenda(
         await persistRoles(
             meetingId,
             Object.entries(assignments).map(([roleName, user]) => ({ roleName, userId: user?.id ?? '' })),
-            wizardRoles(options?.includeMajorRoles === true)
+            wizardRoles(options?.includeMajorRoles === true),
+            options?.allowMultipleRoles === true ? 'keep' : 'refuse'
         );
     } catch (error) {
-        if (error instanceof UnknownMemberError) return fail(error.message);
+        if (error instanceof UnknownMemberError || error instanceof MajorRoleClashError) return fail(error.message);
         throw error;
     }
 

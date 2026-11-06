@@ -24,6 +24,7 @@
 
 import { db } from './db'
 import { BACKUP_SPEAKER } from './roles'
+import { followingMeetingId } from './roles-logic'
 import { getDisplayName, type NameableUser } from './user-logic'
 import { formatClubDateYmd } from './meeting-time'
 import {
@@ -169,12 +170,6 @@ export async function syncRolesPostsAfterSave(
   await syncNextMeetingRolesPost(meetingId, { mayCreate: true, now })
   if (!backupChanged) return
 
-  const meeting = await db.meeting.findUnique({ where: { id: meetingId }, select: { date: true } })
-  if (!meeting) return
-  const following = await db.meeting.findFirst({
-    where: { status: 'SCHEDULED', date: { gt: meeting.date } },
-    orderBy: { date: 'asc' },
-    select: { id: true },
-  })
-  if (following) await syncNextMeetingRolesPost(following.id, { mayCreate: false, now })
+  const following = await followingMeetingId(meetingId)
+  if (following) await syncNextMeetingRolesPost(following, { mayCreate: false, now })
 }

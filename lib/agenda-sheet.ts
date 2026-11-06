@@ -3,12 +3,14 @@
  *
  * Turns a meeting's database state into the arguments createAgendaSheet() /
  * updateAgendaSheet() expect. Shared by the Step 4 pipeline
- * (app/actions/execute-agenda.ts) and the pre-meeting refresh
- * (refreshTodaysSheets below), so both always render the sheet identically.
+ * (app/actions/execute-agenda.ts), the Role Management save
+ * (refreshSheetsAfterRoleSave below) and the pre-meeting refresh
+ * (refreshTodaysSheets below), so all of them render the sheet identically.
  */
 import { db } from '@/lib/db'
 import { getDisplayName, type NameableUser } from '@/lib/user-logic'
 import { BACKUP_SPEAKER, FIXED_ROLES } from '@/lib/roles'
+import { followingMeetingId } from '@/lib/roles-logic'
 import { updateAgendaSheet } from '@/lib/google-api'
 
 /**
@@ -213,6 +215,57 @@ export async function buildSheetPayload(
   }
 }
 
+type SheetWriter = typeof updateAgendaSheet
+
+/**
+ * Rewrites one meeting's existing agenda sheet from the database, as the
+ * service account. It can never create a sheet or send an email (that needs the
+ * Toastmaster's Google login).
+ *
+ * @param write - Replaced by tests, which have no Google credentials.
+ * @returns false when the meeting has no sheet yet, so there is nothing to do.
+ */
+export async function refreshMeetingSheet(
+  meetingId: string,
+  write: SheetWriter = updateAgendaSheet
+): Promise<boolean> {
+  const payload = await buildSheetPayload(meetingId)
+  if (!payload?.meeting.googleSheetId) return false
+
+  await write(
+    null, // service account: neither caller has a Toastmaster's token
+    payload.meeting.googleSheetId,
+    payload.effectiveTheme,
+    payload.effectiveQotd,
+    payload.roleMap,
+    payload.csvTemplate,
+    payload.unassignedNames,
+    payload.guestEducationActive
+  )
+  return true
+}
+
+/**
+ * Every agenda sheet a Role Management save can change: the saved meeting's,
+ * and, when its Backup Speaker changed (which moves a speaker slot at the
+ * following meeting, lib/roles-logic.ts carryBackupForward), the following
+ * meeting's. One sheet failing does not stop the other.
+ *
+ * @throws The first failure, once both have been attempted.
+ */
+export async function refreshSheetsAfterRoleSave(
+  meetingId: string,
+  { backupChanged }: { backupChanged: boolean },
+  write: SheetWriter = updateAgendaSheet
+): Promise<void> {
+  const following = backupChanged ? await followingMeetingId(meetingId) : null
+  const meetingIds = following ? [meetingId, following] : [meetingId]
+
+  const results = await Promise.allSettled(meetingIds.map((id) => refreshMeetingSheet(id, write)))
+  const failure = results.find((result) => result.status === 'rejected')
+  if (failure) throw failure.reason
+}
+
 export interface RefreshResult {
   meetingId: string
   ok: boolean
@@ -252,22 +305,10 @@ export async function refreshTodaysSheets(): Promise<RefreshResult[]> {
   const results: RefreshResult[] = []
   for (const { id } of meetings) {
     try {
-      const payload = await buildSheetPayload(id)
-      if (!payload?.meeting.googleSheetId) {
-        results.push({ meetingId: id, ok: false, error: 'Meeting or sheet ID missing.' })
-        continue
-      }
-      await updateAgendaSheet(
-        null, // service account — no Toastmaster token available on a cron
-        payload.meeting.googleSheetId,
-        payload.effectiveTheme,
-        payload.effectiveQotd,
-        payload.roleMap,
-        payload.csvTemplate,
-        payload.unassignedNames,
-        payload.guestEducationActive
-      )
-      results.push({ meetingId: id, ok: true })
+      const refreshed = await refreshMeetingSheet(id)
+      results.push(refreshed
+        ? { meetingId: id, ok: true }
+        : { meetingId: id, ok: false, error: 'Meeting or sheet ID missing.' })
     } catch (error: unknown) {
       console.error(`[Refresh] Failed to refresh sheet for meeting ${id}:`, error)
       results.push({
