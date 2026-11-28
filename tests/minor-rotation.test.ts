@@ -7,13 +7,17 @@
  * (Sergeant at Arms) and nothing stopped a member doing the same job week
  * after week. These tests pin the per-role behaviour down, then run the
  * wizard over many simulated meetings to check that members actually cycle.
+ *
+ * Who serves at all is a different question, and there every role counts,
+ * major ones included: otherwise last week's Toastmaster looks like they have
+ * been waiting and takes a minor role from a member who had nothing.
  */
 import { test, describe, before, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { db, resetDb, createMeeting, createMembers, assignRole } from './helpers/db'
-import { getAutoAssignments, MINOR_ROLES } from '@/lib/agenda-logic'
-import { minorRoleFamily } from '@/lib/roles'
+import { getAutoAssignments, MINOR_ROLES, MAJOR_ROLES } from '@/lib/agenda-logic'
+import { minorRoleFamily, EVALUATION_FAMILIES } from '@/lib/roles'
 import { planMinorRoles, buildRoleHistory } from '@/lib/minor-rotation'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -65,7 +69,7 @@ describe('planning one meeting', () => {
     assert.deepEqual(holderOf(plan), { 'Sergeant at Arms': 'Ben', Timer: 'Ada' })
   })
 
-  test('who sits out is decided by their last minor role of any kind', () => {
+  test('who sits out is decided by their last role of any kind', () => {
     const plan = planMinorRoles(
       ['Timer'],
       [person('Ada'), person('Ben'), person('Cy')],
@@ -75,6 +79,38 @@ describe('planning one meeting', () => {
     // Ben is the only one who has been Timer before, but he has waited longest overall.
     assert.deepEqual(holderOf(plan), { Timer: 'Ben' })
     assert.deepEqual(plan.unassigned.map((m) => m.id), ['Cy', 'Ada'])
+  })
+
+  test('a major role counts as having served', () => {
+    // Ada was Toastmaster last week; Ben had no role. Ada's last *minor* role
+    // is older, but Ben is the one who has been waiting.
+    const plan = planMinorRoles(
+      ['Timer'],
+      [person('Ada'), person('Ben')],
+      historyOf({ Ada: { Toastmaster: daysAgo(7), Grammarian: daysAgo(28) }, Ben: { Grammarian: daysAgo(14) } }),
+      NOW
+    )
+    assert.deepEqual(holderOf(plan), { Timer: 'Ben' })
+    assert.deepEqual(plan.unassigned.map((m) => m.id), ['Ada'])
+  })
+
+  test('a major role does not set any minor role clock', () => {
+    const history = historyOf({ Ada: { Toastmaster: daysAgo(7) } })
+    assert.equal(history.get('Ada')?.lastHeld.size, 0)
+    assert.equal(history.get('Ada')?.minorStints, 0)
+  })
+
+  test('a Table Topics Evaluator is not made Evaluator at their next stint', () => {
+    // Evaluator and Table Topics Evaluator have separate clocks, so by those
+    // alone Zed is as fresh for Evaluator as Ben, and the tie-break would give
+    // Zed (second in the queue) the second role. But Zed evaluated last week.
+    const plan = planMinorRoles(
+      ['Timer', 'Evaluator 1'],
+      [person('Ben'), person('Zed')],
+      historyOf({ Zed: { 'Table Topics Evaluator 2': daysAgo(7) }, Ben: { 'Filler Word Counter': daysAgo(7) } }),
+      NOW
+    )
+    assert.deepEqual(holderOf(plan), { Timer: 'Zed', 'Evaluator 1': 'Ben' })
   })
 
   test('with more roles than members, the last roles stay empty', () => {
@@ -131,6 +167,29 @@ describe('history read from the database', () => {
     assert.equal(assignments['Sergeant at Arms']?.displayName, 'Ada')
     assert.equal(assignments.Timer?.displayName, 'Ben')
   })
+
+  test('counts major roles, but not standby duty, towards who serves', async () => {
+    const more = await createMembers(['Cy', 'Dee'])
+    const last = await createMeeting(new Date('2026-08-28T19:00:00Z'))
+    const before = await createMeeting(new Date('2026-08-21T19:00:00Z'))
+    // Two weeks ago everyone had a minor role; last week Ada was Toastmaster,
+    // Cy was on standby, and Ben and Dee had nothing.
+    await assignRole(before.id, 'Timer', members.Ada.id)
+    await assignRole(before.id, 'Grammarian', members.Ben.id)
+    await assignRole(before.id, 'Sergeant at Arms', more.Cy.id)
+    await assignRole(before.id, 'Filler Word Counter', more.Dee.id)
+    await assignRole(last.id, 'Toastmaster', members.Ada.id)
+    await assignRole(last.id, 'Backup Speaker', more.Cy.id)
+
+    const next = await createMeeting(new Date('2026-09-04T19:00:00Z'))
+    // Only three can serve: fill all but three minor roles.
+    const others = await createMembers(['X1', 'X2', 'X3', 'X4', 'X5', 'X6'])
+    for (const [i, name] of ['X1', 'X2', 'X3', 'X4', 'X5', 'X6'].entries()) {
+      await assignRole(next.id, MINOR_ROLES[3 + i], others[name].id)
+    }
+    const { unassigned } = await getAutoAssignments(next.id)
+    assert.deepEqual(unassigned.map((m) => m.displayName), ['Ada'])
+  })
 })
 
 describe('over many meetings', () => {
@@ -169,6 +228,14 @@ describe('over many meetings', () => {
     }
   }
 
+  /** Each job within one stint of its exact share (a cycle can't always come out even). */
+  function assertNearShare(counts: Record<string, number>, expected: Record<string, number>, name: string) {
+    for (const family of families) {
+      assert.ok(Math.abs(counts[family] - expected[family]) <= 1,
+        `${name} was ${family} ${counts[family]} times, expected about ${expected[family]}: ${JSON.stringify(counts)}`)
+    }
+  }
+
   function countsFor(log: Map<string, string>[], name: string) {
     const counts = Object.fromEntries(families.map((f) => [f, 0]))
     for (const week of log) {
@@ -178,15 +245,15 @@ describe('over many meetings', () => {
     return counts
   }
 
-  test('nine members cycle through every role in exact proportion', async () => {
-    // 18 meetings = two full cycles, so each member should do each job exactly
+  test('nine members cycle through every role in proportion', async () => {
+    // 18 meetings = two full cycles, so each member should do each job about
     // as often as it has slots: twice per single role, four Table Topics
-    // evaluations, six evaluations.
+    // evaluations, six evaluations. Not exactly, because the rotation also
+    // avoids evaluating at back-to-back meetings where it can.
     const log = await simulate(NINE, 18)
     assertNoBackToBack(log)
     for (const name of NINE) {
-      const expected = Object.fromEntries(families.map((f) => [f, 2 * slotsIn(f)]))
-      assert.deepEqual(countsFor(log, name), expected, `${name}'s roles were not evenly spread`)
+      assertNearShare(countsFor(log, name), Object.fromEntries(families.map((f) => [f, 2 * slotsIn(f)])), name)
     }
   })
 
@@ -199,8 +266,54 @@ describe('over many meetings', () => {
     for (const name of TWELVE) {
       const served = log.filter((week) => week.has(name)).length
       assert.equal(served, 27, `${name} served ${served} of 36 meetings, expected 27`)
-      const expected = Object.fromEntries(families.map((f) => [f, 3 * slotsIn(f)]))
-      assert.deepEqual(countsFor(log, name), expected, `${name}'s roles were not evenly spread`)
+      assertNearShare(countsFor(log, name), Object.fromEntries(families.map((f) => [f, 3 * slotsIn(f)])), name)
     }
+  })
+
+  test('a full club with major roles: nobody goes two meetings without a role', async () => {
+    // 22 members, 15 roles a meeting, so 7 sit out each week. Each week the
+    // six members who have gone longest without a major role get one, the
+    // way the Role Management dropdowns rank them. If major roles didn't
+    // count towards who serves, last week's major holders would jump the
+    // queue for minor roles and the same few would sit out twice running.
+    const names = Array.from({ length: 22 }, (_, i) => `M${String(i).padStart(2, '0')}`)
+    const members = await createMembers(names)
+    const lastMajor = new Map<string, number>()
+    const log: Set<string>[] = []
+    let evaluations = 0, evaluationsAfterEvaluation = 0
+    const lastMinor = new Map<string, string>()
+    for (let week = 0; week < 30; week++) {
+      const meeting = await createMeeting(new Date(Date.UTC(2026, 0, 2 + 7 * week, 19)))
+      const majors = [...names].sort((a, b) => (lastMajor.get(a) ?? -1) - (lastMajor.get(b) ?? -1) || a.localeCompare(b)).slice(0, 6)
+      const served = new Set(majors)
+      for (const [i, name] of majors.entries()) {
+        await assignRole(meeting.id, MAJOR_ROLES[i], members[name].id)
+        lastMajor.set(name, week)
+      }
+      const { assignments } = await getAutoAssignments(meeting.id)
+      for (const role of MINOR_ROLES) {
+        const holder = assignments[role]
+        assert.ok(holder, `week ${week}: ${role} was left empty`)
+        await assignRole(meeting.id, role, holder.id)
+        served.add(holder.displayName)
+        const evaluating = EVALUATION_FAMILIES.includes(minorRoleFamily(role))
+        const before = lastMinor.get(holder.displayName)
+        if (evaluating && week >= 4) {
+          evaluations++
+          if (before && EVALUATION_FAMILIES.includes(minorRoleFamily(before))) evaluationsAfterEvaluation++
+        }
+        lastMinor.set(holder.displayName, role)
+      }
+      log.push(served)
+    }
+    for (let week = 1; week < log.length; week++) {
+      for (const name of names) {
+        assert.ok(log[week].has(name) || log[week - 1].has(name), `${name} had no role in weeks ${week - 1} and ${week}`)
+      }
+    }
+    // Five of the nine minor slots are evaluations, so a member's next minor
+    // role would be one more often than not if nothing steered it.
+    assert.ok(evaluationsAfterEvaluation / evaluations < 0.4,
+      `${evaluationsAfterEvaluation} of ${evaluations} evaluations came right after another`)
   })
 })

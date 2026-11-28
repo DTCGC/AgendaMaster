@@ -5,11 +5,15 @@
  * so the rotation can be checked over many simulated meetings.
  *
  * Two questions, answered in order:
- *   1. Who serves? The members whose last minor role of any kind is oldest.
- *      This decides who sits out when there are more members than roles.
+ *   1. Who serves? The members whose last role of any kind, major or minor,
+ *      is oldest. This decides who sits out when there are more members than
+ *      roles. Major roles must count here: if they didn't, last week's
+ *      Toastmaster would look like they had been waiting for a role and take a
+ *      minor one from a member who had nothing at all.
  *   2. Who does what? Each serving member is matched to a role by how long it
  *      has been since they last did *that* role ("days since Timer"), counting
- *      the numbered slots as one role (see minorRoleFamily), and by whether
+ *      the numbered slots as one role (see minorRoleFamily), by how long since
+ *      they last evaluated anyone (see EVALUATION_FAMILIES), and by whether
  *      they have done it more than their share. The matching is solved for
  *      all roles at once rather than slot by slot, so filling the early slots
  *      greedily cannot strand someone with a role they just did.
@@ -18,11 +22,13 @@
  * role in proportion to its slots (tests/minor-rotation.test.ts).
  */
 
-import { MINOR_ROLES, minorRoleFamily } from './roles'
+import { MINOR_ROLES, EVALUATION_FAMILIES, minorRoleFamily } from './roles'
 
 /** How many slots a role's family has per meeting (Evaluator: 3). */
 const slotsOf = (role: string) =>
   MINOR_ROLES.filter((r) => minorRoleFamily(r) === minorRoleFamily(role)).length
+
+const isEvaluation = (role: string) => EVALUATION_FAMILIES.includes(minorRoleFamily(role))
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -42,13 +48,17 @@ const TIE_BREAK = 1e-12
  */
 const SHARE_WEIGHT = 1e-3
 
-/** One member's minor-role history from meetings before the one being planned. */
+/** One member's role history from meetings before the one being planned. */
 export type MemberHistory = {
-  /** Role family → time (ms) of the latest meeting they held it at. */
+  /** Minor role family → time (ms) of the latest meeting they held it at. */
   lastHeld: Map<string, number>
-  /** Role family → how many times they have held it. */
+  /** Minor role family → how many times they have held it. */
   timesHeld: Map<string, number>
-  /** Times (ms) of every meeting they held a minor role at, newest first. */
+  /** Time (ms) of the latest meeting they evaluated at (either kind). */
+  lastEvaluated?: number
+  /** How many meetings they held a minor role at. */
+  minorStints: number
+  /** Times (ms) of every meeting they held any role at, major or minor, newest first. */
   servedAt: number[]
 }
 
@@ -56,29 +66,41 @@ export type MemberHistory = {
 export type RoleHistory = Map<string, MemberHistory>
 
 /**
- * Builds a RoleHistory from past minor-role rows.
+ * Builds a RoleHistory from past role rows.
  *
- * @param rows - One entry per minor role held: who, which role, meeting time (ms).
+ * @param rows - One entry per role held, major or minor: who, which role,
+ *               meeting time (ms). Major roles only count towards `servedAt`.
+ *               Leave standby duty (BACKUP_SPEAKER) out: it is not a role.
  */
 export function buildRoleHistory(rows: { userId: string; roleName: string; meetingTime: number }[]): RoleHistory {
   const history: RoleHistory = new Map()
+  const minorMeetings = new Map<string, Set<number>>()
   for (const { userId, roleName, meetingTime } of rows) {
     let member = history.get(userId)
-    if (!member) history.set(userId, (member = { lastHeld: new Map(), timesHeld: new Map(), servedAt: [] }))
+    if (!member) history.set(userId, (member = { lastHeld: new Map(), timesHeld: new Map(), minorStints: 0, servedAt: [] }))
+    if (!member.servedAt.includes(meetingTime)) member.servedAt.push(meetingTime)
+    if (!MINOR_ROLES.includes(roleName)) continue
+
     const family = minorRoleFamily(roleName)
     member.lastHeld.set(family, Math.max(member.lastHeld.get(family) ?? 0, meetingTime))
     member.timesHeld.set(family, (member.timesHeld.get(family) ?? 0) + 1)
-    if (!member.servedAt.includes(meetingTime)) member.servedAt.push(meetingTime)
+    if (isEvaluation(roleName)) member.lastEvaluated = Math.max(member.lastEvaluated ?? 0, meetingTime)
+    let meetings = minorMeetings.get(userId)
+    if (!meetings) minorMeetings.set(userId, (meetings = new Set()))
+    meetings.add(meetingTime)
   }
-  for (const member of history.values()) member.servedAt.sort((a, b) => b - a)
+  for (const [userId, member] of history) {
+    member.servedAt.sort((a, b) => b - a)
+    member.minorStints = minorMeetings.get(userId)?.size ?? 0
+  }
   return history
 }
 
 /**
- * Orders two members by who has waited longer for a minor role: the older
- * latest stint goes first, and on a tie the older stint before that, and so
- * on. Without that fallback, everyone who served last week would tie and the
- * same names would win the tie (and the role) every single week.
+ * Orders two members by who has waited longer for a role: the older latest
+ * stint goes first, and on a tie the older stint before that, and so on.
+ * Without that fallback, everyone who served last week would tie and the same
+ * names would win the tie (and the role) every single week.
  */
 function compareWaiting(a: number[], b: number[]): number {
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
@@ -88,13 +110,17 @@ function compareWaiting(a: number[], b: number[]): number {
   return 0
 }
 
+/** Days from `last` to the meeting (at least one), or Infinity if never. */
+const daysSince = (last: number | undefined, meetingTime: number) =>
+  last === undefined ? Infinity : Math.max(meetingTime - last, DAY_MS) / DAY_MS
+
 /**
  * Plans the empty minor roles of one meeting.
  *
  * @param emptyRoles  - The roles to fill, in MINOR_ROLES order. When there are
  *                      fewer members than roles, the last ones stay empty.
  * @param members     - Everyone eligible: no role at this meeting yet.
- * @param history     - Minor roles held at earlier meetings (not this one).
+ * @param history     - Roles held at earlier meetings (not this one).
  * @param meetingTime - This meeting's date, in ms.
  * @returns `assignments` (role → member) and `unassigned` (the members sitting
  *          out, in priority order).
@@ -105,7 +131,7 @@ export function planMinorRoles<T extends { id: string; displayName: string }>(
   history: RoleHistory,
   meetingTime: number
 ): { assignments: Record<string, T>; unassigned: T[] } {
-  // 1. Who serves: longest wait first; never served counts as the longest.
+  // 1. Who serves: longest since any role first; never served counts as the longest.
   const servedAt = (id: string) => history.get(id)?.servedAt ?? []
   const queue = [...members].sort((a, b) =>
     compareWaiting(servedAt(a.id), servedAt(b.id)) || a.displayName.localeCompare(b.displayName))
@@ -118,14 +144,20 @@ export function planMinorRoles<T extends { id: string; displayName: string }>(
   // role: never is free, a month ago is cheap, last week is expensive. Gaps
   // are scaled by the role's slot count, since a three-slot role like
   // Evaluator comes round three times as often as a single one like Timer.
+  // An evaluation role also costs for any recent evaluation, unscaled: having
+  // evaluated last week weighs as much as repeating Timer, so back-to-back
+  // evaluating is avoided whenever the roster allows. Five of the nine slots
+  // are evaluations, so it can't always be.
   const cost = serving.map((member, i) =>
     roles.map((role, j) => {
       const past = history.get(member.id)
       const family = minorRoleFamily(role)
-      const last = past?.lastHeld.get(family)
-      const days = last === undefined ? Infinity : Math.max(meetingTime - last, DAY_MS) / DAY_MS
-      const surplus = (past?.timesHeld.get(family) ?? 0) / slotsOf(role) - (past?.servedAt.length ?? 0) / MINOR_ROLES.length
-      return recencyCost(days * slotsOf(role)) + SHARE_WEIGHT * surplus + (i === j ? 0 : TIE_BREAK)
+      const sameRole = recencyCost(daysSince(past?.lastHeld.get(family), meetingTime) * slotsOf(role))
+      const anyEvaluation = isEvaluation(role)
+        ? recencyCost(daysSince(past?.lastEvaluated, meetingTime))
+        : 0
+      const surplus = (past?.timesHeld.get(family) ?? 0) / slotsOf(role) - (past?.minorStints ?? 0) / MINOR_ROLES.length
+      return sameRole + anyEvaluation + SHARE_WEIGHT * surplus + (i === j ? 0 : TIE_BREAK)
     }))
 
   const roleFor = solveAssignment(cost)

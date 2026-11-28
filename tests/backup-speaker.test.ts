@@ -76,8 +76,9 @@ describe('standby duty is not participation', () => {
   test('a fresh standby row does not lower priority', async () => {
     // Bob..Jack each held a real minor role at the last meeting. Alice, Kara
     // and Liam held only standby rows there. If standby counted as
-    // participation all twelve would rank together; instead the three standbys
-    // must take the first slots, because they have effectively never served.
+    // participation all twelve would rank together and some standbys could
+    // sit out; instead all three must serve, because they have effectively
+    // never served. (Which slots they take is the matching's business.)
     const served = ['Bob', 'Carl', 'Dana', 'Evan', 'Fay', 'Gina', 'Hank', 'Iris', 'Jack']
     const past = await createMeeting(new Date('2026-08-01'))
     for (let i = 0; i < MINOR_ROLES.length; i++) {
@@ -88,12 +89,12 @@ describe('standby duty is not participation', () => {
     }
 
     const result = await getAutoAssignments(meetingId)
-    const firstThree = holders(result.assignments).slice(0, 3)
+    const sittingOut = result.unassigned.map((u) => u.displayName)
 
     for (const name of ['Alice', 'Kara', 'Liam']) {
       assert.ok(
-        firstThree.includes(name),
-        `${name} only ever sat standby and should rank first — got ${firstThree.join(', ')}`
+        holders(result.assignments).includes(name),
+        `${name} only ever sat standby and should serve first — sitting out: ${sittingOut.join(', ')}`
       )
     }
   })

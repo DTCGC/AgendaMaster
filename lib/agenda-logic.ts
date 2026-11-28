@@ -6,14 +6,15 @@
  *
  * The auto-assignment heuristic works by:
  * 1. Restoring any minor roles already saved for the meeting.
- * 2. Reading which minor roles each MEMBER held at earlier meetings, and when.
+ * 2. Reading which roles each MEMBER held at earlier meetings, and when.
  * 3. Filling the still-empty MINOR_ROLES from members who hold no role for the
  *    meeting yet, by per-role recency (lib/minor-rotation.ts).
  *
  * History is dated by the meeting a role was held at, not by `assignedAt`
  * (when it was saved), so "days since Timer" means what it says however early
- * or late a roster was finalised. Major roles and standby duty are not part
- * of it; the Role Management panel ranks major roles separately.
+ * or late a roster was finalised. Major roles count only towards who serves
+ * (not which minor role); standby duty is not part of it. The Role Management
+ * panel ranks major roles separately.
  *
  * Step 1 is what makes the wizard safe to reopen: saved rosters are preserved
  * rather than regenerated, so pressing "Update" never scrambles finalized roles.
@@ -64,17 +65,20 @@ export async function getAutoAssignments(
   const meeting = await db.meeting.findUnique({ where: { id: meetingId }, select: { date: true } });
   const meetingDate = meeting?.date ?? new Date();
 
-  // Each member's latest meeting per minor role, before this one. A cancelled
-  // meeting keeps its roster but nobody served at it, so it does not count.
-  const pastMinorRoles = await db.roleAssignment.findMany({
+  // Every role each member held before this meeting. Minor roles set each
+  // role's clock; major roles count only towards who has waited longest for
+  // any role, so last week's Toastmaster doesn't jump ahead of a member who
+  // had nothing. Standby duty is not a role and is left out. A cancelled
+  // meeting keeps its major roles but nobody served at it, so it does not count.
+  const pastRoles = await db.roleAssignment.findMany({
     where: {
-      roleName: { in: MINOR_ROLES },
+      roleName: { in: [...MINOR_ROLES, ...MAJOR_ROLES] },
       userId: { not: null },
       meeting: { date: { lt: meetingDate }, status: { not: 'CANCELLED' } }
     },
     select: { userId: true, roleName: true, meeting: { select: { date: true } } }
   });
-  const history = buildRoleHistory(pastMinorRoles.map((row) => ({
+  const history = buildRoleHistory(pastRoles.map((row) => ({
     userId: row.userId!,
     roleName: row.roleName,
     meetingTime: row.meeting.date.getTime()
@@ -125,7 +129,7 @@ export async function getAutoAssignments(
   const eligibleUsers = members.filter((u) => !usersWithExistingRole.has(u.id));
 
   // STEP 2 — Fill the *still-empty* minor roles from members who hold nothing
-  // yet: whoever has gone longest without a minor role serves, and each takes
+  // yet: whoever has gone longest without any role serves, and each takes
   // the role they have gone longest without.
   const plan = planMinorRoles(
     MINOR_ROLES.filter((role) => !assignments[role]),

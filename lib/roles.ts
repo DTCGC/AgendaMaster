@@ -29,6 +29,14 @@ export function minorRoleFamily(roleName: string): string {
   return roleName.replace(/ \d+$/, "");
 }
 
+/**
+ * Minor role families that are the same kind of work: evaluating someone.
+ * Each keeps its own clock, but the rotation also tracks "days since any
+ * evaluation", so a Table Topics Evaluator isn't made Evaluator at their very
+ * next stint. Together they are five of the nine minor slots.
+ */
+export const EVALUATION_FAMILIES = ["Evaluator", "Table Topics Evaluator"];
+
 /** Roles manually assigned by admins via the Role Management panel. */
 export const MAJOR_ROLES = [
   "Toastmaster",
