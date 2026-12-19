@@ -85,6 +85,7 @@ the seed script and reloads PM2.
 | `DROPLET_IP` | Your Droplet's public IP address |
 | `DROPLET_USER` | `root` (or your chosen username) |
 | `SSH_PRIVATE_KEY` | Contents of the **private** deploy key you generated in §1 |
+| `ACTIONS_ENCRYPTION_KEY` | Output of `openssl rand -base64 32`. The build uses it as `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, and the deploy fails if it is missing |
 
 > [!IMPORTANT]
 > **Environment variables:** if you add a new variable to `.env`, you MUST SSH into the Droplet

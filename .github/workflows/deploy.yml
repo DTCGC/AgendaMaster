@@ -36,10 +36,19 @@ jobs:
         run: npm test
 
       - name: Build Application
-        # Use GITHUB_SHA for internal BUILD_ID consistency; set stable encryption for actions
+        # Use GITHUB_SHA for internal BUILD_ID consistency. The Server Actions
+        # key (encrypts variables captured by inline actions) comes only from
+        # the ACTIONS_ENCRYPTION_KEY secret: `openssl rand -base64 32`. There is
+        # deliberately no fallback, since a key written in this public file is
+        # no secret; a missing secret fails the deploy here instead.
+        env:
+          NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ${{ secrets.ACTIONS_ENCRYPTION_KEY }}
         run: |
+          if [ -z "$NEXT_SERVER_ACTIONS_ENCRYPTION_KEY" ]; then
+            echo "::error::The ACTIONS_ENCRYPTION_KEY repository secret is not set. Generate one with: openssl rand -base64 32"
+            exit 1
+          fi
           export BUILD_ID=${{ github.sha }}
-          export NEXT_SERVER_ACTIONS_ENCRYPTION_KEY=${{ secrets.ACTIONS_ENCRYPTION_KEY || 'agendamaster-stable-key-32chars' }}
           npm run build
 
       - name: Copy Files to Droplet
